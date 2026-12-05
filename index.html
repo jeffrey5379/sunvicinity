@@ -59,13 +59,14 @@
         CLUSTER_LABEL: "CLUSTER_LABEL",
         BLACK_HOLE: "BLACK_HOLE",
       };
-      const ANIMATION = { RECENTER: "RECENTER", CONS_SWAP: "CONS_SWAP", CLUSTER_ONE: "CLUSTER_ONE", CLUSTER_TWO: "CLUSTER_TWO", DENSITY_ZOOM: "DENSITY_ZOOM", INTRO: "INTRO" };
+      const ANIMATION = { RECENTER: "RECENTER", CONS_SWAP: "CONS_SWAP", CLUSTER_ONE: "CLUSTER_ONE", CLUSTER_TWO: "CLUSTER_TWO", DENSITY_ZOOM: "DENSITY_ZOOM", INTRO: "INTRO", HINT: "HINT" };
       AnimationRunner.registerHandler(ANIMATION.RECENTER,     tickRecenter);
       AnimationRunner.registerHandler(ANIMATION.CONS_SWAP,    tickConsSwap);
       AnimationRunner.registerHandler(ANIMATION.CLUSTER_ONE,  tickClusterOne);
       AnimationRunner.registerHandler(ANIMATION.CLUSTER_TWO,  tickClusterTwo);
       AnimationRunner.registerHandler(ANIMATION.DENSITY_ZOOM, tickDensityZoom);
       AnimationRunner.registerHandler(ANIMATION.INTRO,        tickIntro);
+      AnimationRunner.registerHandler(ANIMATION.HINT,         tickHint);
       var scene, camera, controls, renderer, milkyWay, andromeda;
       const DEFAULT_RADIUS = 0.001;
       var animationSteps = 200,
@@ -108,6 +109,10 @@
         SMOOTH_MESSAGE_TIMEOUT = 30,
         mouseDownX, mouseDownY;
       var recenterStart = null, recenterObject = null;
+      var hintCameraStart = new THREE.Vector3(), hintCameraEnd = new THREE.Vector3(),
+        hintTargetStart = new THREE.Vector3(), hintTargetEnd = new THREE.Vector3(),
+        hintOnComplete = null;
+      var HINT_MIN_DISTANCE = 3, HINT_HIGHLIGHT_MS = 1000;
       var visibilityConfig = null;
       var clusterOneCameraStart = new THREE.Vector3(),
         clusterOneCameraEnd = new THREE.Vector3(),
@@ -320,6 +325,7 @@
           switch (value) {
             case "Free":
               showMessage(WELCOME_MESSAGE);
+              hintCtrl.domElement.classList.add("hidden");
               break;
             case "Exploratory":
               if (progress < 6) {
@@ -595,6 +601,19 @@
         },
       };
       gui.add(goToSun, "goToSun").name("Fly to Sun");
+
+      var hint = {
+        hint: function () {
+          if (AnimationRunner.isRunning()) return;
+          if (progress === 0) {
+            hintConstellations();
+          } else if (progress >= 1 && progress <= 5) {
+            hintStar();
+          }
+        },
+      };
+      var hintCtrl = gui.add(hint, "hint").name("Hint");
+      hintCtrl.domElement.classList.add("hidden");
 
       var goToSagA = {
         goToSagA: function () {
@@ -957,6 +976,7 @@
               }
               recenter(sun);
               showConstellations(true);
+              hintCtrl.domElement.classList.remove("hidden");
               break;
             case 1:
             case 2:
@@ -964,8 +984,10 @@
             case 4:
             case 5:
               showMessage(STARS_STAGE + STARS_INSTRUCTIONS[progress - 1]);
+              hintCtrl.domElement.classList.remove("hidden");
               break;
             case 6:
+              hintCtrl.domElement.classList.add("hidden");
               showArrow(true);
             case 7:
             case 8:
@@ -1282,6 +1304,67 @@
         }
         fetchNearbyStars(object.position);
         fetchStarsAlongPath(recenterStart, object.position);
+      }
+
+      // Flies the camera to the Sun while turning to face `dir` (a unit
+      // vector from the Sun), so whatever lies along `dir` ends up centered
+      // in view beyond the Sun, regardless of its own distance.
+      function playHintFlight(dir, onComplete) {
+        var distance = Math.max(camera.position.distanceTo(controls.target), HINT_MIN_DISTANCE);
+        hintCameraStart.copy(camera.position);
+        hintCameraEnd.copy(sun.position).addScaledVector(dir, -distance);
+        hintTargetStart.copy(controls.target);
+        hintTargetEnd.copy(sun.position);
+        hintOnComplete = onComplete || null;
+        AnimationRunner.play(ANIMATION.HINT);
+      }
+
+      function tickHint() {
+        var t = AnimationRunner.step / animationSteps;
+        var ease = (1 - Math.cos(Math.PI * t)) / 2;
+        controls.target.copy(hintTargetStart).lerp(hintTargetEnd, ease);
+        camera.position.copy(hintCameraStart).lerp(hintCameraEnd, ease);
+        camera.lookAt(controls.target);
+        if (AnimationRunner.step >= animationSteps) {
+          AnimationRunner.stop();
+          var onComplete = hintOnComplete;
+          hintOnComplete = null;
+          onComplete?.();
+        }
+      }
+
+      function highlightConstellationPair(pair) {
+        for (var label of pair) label.children[0].material.color.setHex(turquoise);
+        setTimeout(function () {
+          for (var label of pair) {
+            if (label.conGroup != null) label.children[0].material.color.setHex(lightGray);
+          }
+        }, HINT_HIGHLIGHT_MS);
+      }
+
+      function hintConstellations() {
+        var groups = {};
+        for (var label of constellationNames) {
+          if (label.conGroup != null) {
+            (groups[label.conGroup] = groups[label.conGroup] || []).push(label);
+          }
+        }
+        var groupIds = Object.keys(groups);
+        if (groupIds.length === 0) return;
+        var pair = groups[groupIds[Math.floor(Math.random() * groupIds.length)]];
+        var dir = new THREE.Vector3().addVectors(pair[0].position, pair[1].position).normalize();
+        playHintFlight(dir, function () {
+          highlightConstellationPair(pair);
+        });
+      }
+
+      async function hintStar() {
+        var simbadId = STARS_TO_VISIT[progress - 1];
+        if (!simbadId) return;
+        var star = starCatalog.findByName(simbadId) || (await searchStarOnServer(simbadId));
+        if (!star) return;
+        var dir = star.position.clone().sub(sun.position).normalize();
+        playHintFlight(dir);
       }
 
       function settleAtStar(star) {
